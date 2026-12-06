@@ -1,0 +1,26 @@
+# Python
+__pycache__/
+*.pyc
+.venv/
+venv/
+
+# Сборка exe (готовые exe выкладываются в Releases, не в репозиторий)
+build/
+dist/
+*.spec
+*.exe
+
+# Рабочие файлы проектов: в репозиторий не попадают
+*.pdf
+*.dwg
+*.dsd
+*.doc
+*.docx
+*.xls
+*.xlsx
+*.xlsm
+*.rtf
+*.bak
+
+# Временные файлы Office
+~$*
