@@ -1,0 +1,85 @@
+# Собирает merge_to_pdf.exe на Windows, проверяет запуск и выкладывает релиз.
+# Номер версии берётся из VERSION в merge_to_pdf.py. Если релиз с таким номером уже есть,
+# exe только собирается и проверяется, релиз не меняется.
+name: Сборка exe и релиз
+
+on:
+  push:
+    branches: [main, claude/github-exe-release-ezufwd]
+    paths: [merge_to_pdf.py, requirements.txt, .github/workflows/release.yml]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency: release
+
+jobs:
+  build:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    env:
+      PYTHONUTF8: "1"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.15"
+
+      - name: Установка библиотек
+        run: python -m pip install -r requirements.txt pyinstaller
+
+      - name: Версия и описание
+        shell: python
+        run: |
+          import os, re
+          s = open("merge_to_pdf.py", encoding="utf-8-sig").read()
+          ver = re.search(r'^VERSION = "([\d.]+)"', s, re.M).group(1)
+          notes = re.search(r'^# Что нового\n(.*?)^"""', s, re.M | re.S).group(1).strip()
+          open("notes.txt", "w", encoding="utf-8").write(notes + "\n")
+          with open(os.environ["GITHUB_ENV"], "a", encoding="utf-8") as f:
+              f.write(f"VER={ver}\nEXE=merge_to_pdf_v{ver.replace('.', '_')}\n")
+
+      - name: Сборка
+        run: pyinstaller --noconfirm --onefile --windowed --name $env:EXE --collect-all tkinterdnd2 --collect-all sv_ttk merge_to_pdf.py
+
+      - name: Проверка запуска
+        run: |
+          $exe = "dist/$env:EXE.exe"
+          $list = (pyi-archive_viewer -l $exe) -join "`n"
+          foreach ($m in 'libtkdnd', 'mupdfcpp64', 'pythoncom') {
+            if ($list -notmatch $m) { throw "В exe нет $m" }
+          }
+          # Консольный режим: список файлов тестовой папки
+          New-Item -ItemType Directory t | Out-Null
+          python -c "import pymupdf; d=pymupdf.open(); d.new_page(); d.save('t/01_test.pdf')"
+          $p = Start-Process $exe -ArgumentList 't','--dry-run','--no-prompt','--no-pause','--no-select' -PassThru
+          if (-not $p.WaitForExit(90000)) { $p.Kill($true); throw 'Консольный режим завис' }
+          if ($p.ExitCode -ne 0) { throw "Консольный режим: код $($p.ExitCode)" }
+          # Окно программы
+          $p = Start-Process $exe -PassThru
+          $title = ''
+          foreach ($i in 1..60) {
+            Start-Sleep 1
+            $title = (Get-Process $env:EXE -ErrorAction SilentlyContinue | Where-Object MainWindowTitle | Select-Object -First 1).MainWindowTitle
+            if ($title) { break }
+          }
+          Get-Process $env:EXE -ErrorAction SilentlyContinue | Stop-Process -Force
+          "Заголовок окна: $title"
+          if ($title -notlike "*$env:VER*") { throw 'Окно программы не открылось' }
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ env.EXE }}
+          path: dist/*.exe
+
+      - name: Релиз
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if gh release view "v$VER" >/dev/null 2>&1; then
+            echo "Релиз v$VER уже есть, пропускаю"
+          else
+            gh release create "v$VER" "dist/$EXE.exe" --target "$GITHUB_SHA" --title "merge_to_pdf v$VER" --notes-file notes.txt --latest
+          fi
