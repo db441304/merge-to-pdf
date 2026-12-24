@@ -126,7 +126,7 @@ HELP_TEXT = """# Что делает программа
 # Цветные СО и ВОР
 Галочка «Цветные СО и ВОР печатать нецветными». Исходные файлы не меняются, цвет снимается только в PDF.
 Правила: красные строки удаляются, у жёлтых остаётся новое количество, зелёные остаются, цвет снимается. Номера п/п не меняются.
-- СО: книга-шаблон Excel с листами «Ввод данных», «Штампы», «На печать». Цвет берётся с листа «Ввод данных», листы формируются заново макросом, поэтому макросы должны быть разрешены.
+- СО: книга-шаблон Excel с листами «Ввод данных», «Штампы», «На печать». Цвет берётся с листа «Ввод данных», листы формируются заново макросом, поэтому макросы должны быть разрешены. Во всех остальных файлах Word и Excel макросы при сборке отключены.
 - ВОР: Word-файл со словом «ВОР» в имени, цвет маркером или заливкой ячеек таблицы.
 - Цветной файл (со словом «цвет») берётся, только если рядом нет нецветного или PDF с тем же именем (дата и версия не важны).
 - Готовый PDF печатается как есть: цвет из него не убирается.
@@ -141,7 +141,7 @@ HELP_TEXT = """# Что делает программа
 Кнопка «Заменить листы...». Старый том не меняется, результат сохраняется новой версией.
 - Автоматически: «Найти изменения», отметьте разделы, «Заменить отмеченные». Если пишет «нет файла», дважды щёлкните по строке и укажите файл (для DWG и DSD так нельзя).
 - Вручную: укажите листы тома (например, 12-14), новый файл и, если нужно, какие листы из него взять.
-- Том можно хранить не в папке с исходниками (например, папкой выше). Программа сама находит папку с файлами; если ошиблась или не нашла, укажите её в поле «Папка с исходниками».
+- Том можно хранить не в папке с исходниками (например, папкой выше). Программа ищет исходники в папке из главного окна, рядом с томом и в подпапках; если ошиблась или не нашла, укажите её в поле «Папка с исходниками».
 - Новая версия тома сохраняется рядом со старым томом.
 - Новый раздел так не добавить: соберите том заново.
 
@@ -568,38 +568,40 @@ def so_press(button):
     ob.Object.Value = True  # для CommandButton это нажатие: срабатывает его Click
 
 
+MACROS_ON = 1   # msoAutomationSecurityLow
+MACROS_OFF = 3  # msoAutomationSecurityForceDisable
+
+
+def office_open(app, coll: str, src: Path, macros: bool = False):
+    """Открывает документ Office только для чтения (coll: "Workbooks" или "Documents").
+    По умолчанию Office при открытии из программы разрешает все макросы, поэтому запрет ставится явно
+    перед каждым открытием. Если его не удалось поставить, файл не открывается (исключение)."""
+    app.AutomationSecurity = MACROS_ON if macros else MACROS_OFF
+    try:
+        return getattr(app, coll).Open(str(src), ReadOnly=True)
+    finally:
+        if macros:
+            app.AutomationSecurity = MACROS_OFF
+
+
 def so_book_to_pdfs(app, src: Path, tmp: Path, mode: int):
     """СО-шаблон с цветом: нецветная версия только на время печати. Возвращает список PDF или None
     (цвета нет или перевод невозможен: тогда печатается как обычно). mode 1: цвет в имени не указан,
     mode 2: СО заведомо цветная (слово «цвет» в имени)."""
 
-    def open_book(macros: bool):
-        old = None
-        if macros:
-            try:
-                old = app.AutomationSecurity
-                app.AutomationSecurity = 1  # msoAutomationSecurityLow: нужен макрос кнопки
-            except Exception:
-                old = None
-        try:
-            return app.Workbooks.Open(str(src), ReadOnly=True)
-        finally:
-            if old is not None:
-                try:
-                    app.AutomationSecurity = old
-                except Exception:
-                    pass
-
-    if mode == 1:  # сначала смотрим без макросов, есть ли вообще что переводить
-        wb = open_book(False)
-        try:
-            ws = so_input_sheet(wb)
-            res = decolor_sheet(ws, apply=False) if ws is not None else None
-        finally:
-            wb.Close(False)
-        if not res or not (res[0] or res[1]):
-            return None
-    wb = open_book(True)
+    # Сначала без макросов: та ли это книга и есть ли что переводить. Макросы разрешаются только после этого.
+    wb = office_open(app, "Workbooks", src)
+    try:
+        ws = so_input_sheet(wb)
+        res = decolor_sheet(ws, apply=False) if ws is not None else None
+    finally:
+        wb.Close(False)
+    if not res or not (res[0] or res[1]):
+        if mode == 2:
+            why = "нет листа «Ввод данных»" if ws is None else "цветных строк на «Ввод данных» не найдено"
+            warn(f" ВНИМАНИЕ: {src.name}: {why}, цвет не снят, печатаю как есть")
+        return None
+    wb = office_open(app, "Workbooks", src, macros=True)
     try:
         ws_in = so_input_sheet(wb)
         if ws_in is None:
@@ -1008,7 +1010,7 @@ def ask_exclusions(items):
 
 def word_to_pdf(app, src: Path, dst: Path, decolor: int = 0):
     """decolor: 0 как есть; 1 снять цвет, если есть; 2 файл заведомо цветной (предупредить, если пометок нет)."""
-    doc = app.Documents.Open(str(src), ReadOnly=True)
+    doc = office_open(app, "Documents", src)
     try:
         if decolor:
             if doc.ProtectionType != -1:  # wdNoProtection
@@ -1027,7 +1029,7 @@ def word_to_pdf(app, src: Path, dst: Path, decolor: int = 0):
 
 def excel_to_pdfs_plain(app, src: Path, tmp: Path):
     """Выгружает из книги только листы «На печать». Возвращает список PDF."""
-    wb = app.Workbooks.Open(str(src), ReadOnly=True)
+    wb = office_open(app, "Workbooks", src)
     try:
         targets = []
         for i in range(1, wb.Worksheets.Count + 1):
@@ -1397,6 +1399,8 @@ def entry_fields(it) -> dict:
 
 
 def write_map(doc, data: dict):
+    """Том уходит заказчику, поэтому из пути к исходникам пишется только имя папки."""
+    data = dict(data, folder=Path(data.get("folder") or "").name)
     raw = base64.b64encode(json.dumps(data, ensure_ascii=False).encode("utf-8")).decode("ascii")
     doc.xref_set_key(doc.pdf_catalog(), MAP_KEY, f"({raw})")
 
@@ -1547,14 +1551,15 @@ def map_from_toc(doc, current, vol_mtime: float):
 
 
 def find_source_folder(vol: Path, data, titles, main_folder=None) -> Path:
-    """Папка с исходниками тома, если том лежит не в ней. Кандидаты: папка из карты тома, папка из
-    главного окна, папка тома и её подпапки. Побеждает та, где нашлось больше файлов разделов
+    """Папка с исходниками тома, если том лежит не в ней. Кандидаты: папка из карты тома (полный путь есть
+    только в томах до v7.9 включительно), папка из главного окна, папка тома и её подпапки. Побеждает та, где нашлось больше файлов разделов
     (без учёта даты и версии в имени); при равенстве первая по списку."""
     if data:
         wanted = {pair_key(Path(n)) for e in data["entries"] for n in e.get("deps", {})}
     else:
         wanted = {title_key(t) for t in titles}
-    candidates = [Path(x) for x in ((data or {}).get("folder"), main_folder) if x and str(x) != "."]
+    known = (data or {}).get("folder") or ""  # в новых томах здесь только имя папки, искать по нему нельзя
+    candidates = [Path(x) for x in (known if Path(known).is_absolute() else None, main_folder) if x and str(x) != "."]
     candidates.append(vol.parent)
     try:
         candidates += sorted(d for d in vol.parent.iterdir() if d.is_dir())
